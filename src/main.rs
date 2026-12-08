@@ -1,4 +1,5 @@
 use macroquad::prelude::*;
+mod gcaa;
 mod pvp;
 use pvp::{generate_room_token, NetEvent, PvpConfig, PvpRole, PvpSession};
 use serde_json::{json, Value};
@@ -62,12 +63,61 @@ impl Default for PvpOptions {
 }
 
 #[derive(Clone, Copy)]
-struct PlayerPose {
-    x: f32,
-    z: f32,
-    yaw: f32,
-    pitch: f32,
+struct WeaponConfig {
+    name: &'static str,
+    damage: u32,
+    fire_rate: f32,
+    clip_size: u32,
+    reserve_ammo: u32,
+    reload_time: f32,
+    has_scope: bool,
+    has_grip: bool,
+    has_suppressor: bool,
+    has_stock: bool,
+    has_extended_mag: bool,
 }
+
+const WEAPONS: [WeaponConfig; 3] = [
+    WeaponConfig {
+        name: "M4A1",
+        damage: 25,
+        fire_rate: 0.10,
+        clip_size: 30,
+        reserve_ammo: 120,
+        reload_time: 2.2,
+        has_scope: true,
+        has_grip: true,
+        has_suppressor: true,
+        has_stock: true,
+        has_extended_mag: true,
+    },
+    WeaponConfig {
+        name: "AKM",
+        damage: 35,
+        fire_rate: 0.12,
+        clip_size: 30,
+        reserve_ammo: 90,
+        reload_time: 2.6,
+        has_scope: true,
+        has_grip: true,
+        has_suppressor: true,
+        has_stock: true,
+        has_extended_mag: true,
+    },
+    WeaponConfig {
+        name: "MP5",
+        damage: 20,
+        fire_rate: 0.08,
+        clip_size: 25,
+        reserve_ammo: 100,
+        reload_time: 1.9,
+        has_scope: false,
+        has_grip: true,
+        has_suppressor: true,
+        has_stock: false,
+        has_extended_mag: true,
+    },
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeedEntryAction {
@@ -2403,6 +2453,29 @@ fn draw_remote_player(pose: PlayerPose, role: PvpRole, fired: bool) {
     );
 }
 
+fn draw_gcaa_model(model: &gcaa::GcaaModel, pose: PlayerPose, recoil: f32) {
+    let scale = 0.012;
+    let yaw = pose.yaw;
+    let (sy, cy) = (yaw.sin(), yaw.cos());
+    let mut vertices = Vec::with_capacity(model.mesh.vertices.len());
+    for v in &model.mesh.vertices {
+        let x = v.position.x * scale;
+        let y = v.position.y * scale;
+        let z = v.position.z * scale;
+        let rx = x * cy + z * sy;
+        let rz = -x * sy + z * cy;
+        let mut nv = *v;
+        nv.position = vec3(rx + pose.x, y + 0.5 - recoil * 0.05, rz + pose.z);
+        vertices.push(nv);
+    }
+    let mesh = Mesh {
+        vertices,
+        indices: model.mesh.indices.clone(),
+        texture: model.mesh.texture.clone(),
+    };
+    draw_mesh(&mesh);
+}
+
 fn send_match_message(pvp_match: &PvpMatch, message: Value, options: &mut PvpOptions) {
     if let Err(error) = pvp_match.session.send(&message) {
         options.status = error;
@@ -2828,6 +2901,25 @@ async fn main() {
     let mut state = GameState::SeedEntry;
     let mut pvp_options = PvpOptions::default();
     let mut pvp_match: Option<PvpMatch> = None;
+    let mut weapon_models: Vec<(String, gcaa::GcaaModel)> = Vec::new();
+    for name in ["m4a1", "akm", "mp5"] {
+        if let Some(model) = gcaa::GcaaModel::load(name).await {
+            weapon_models.push((name.to_owned(), model));
+        }
+    }
+    let mut weapon_index: usize = 0;
+    let mut weapon_recoil: f32 = 0.0;
+    let mut scope_on: bool = false;
+    let mut grip_on: bool = true;
+    let mut suppressor_on: bool = false;
+    let mut stock_on: bool = true;
+    let mut extended_mag_on: bool = false;
+    let mut ammo_in_clip: u32 = WEAPONS[0].clip_size;
+    let mut reserve_ammo: u32 = WEAPONS[0].reserve_ammo;
+    let mut reloading: bool = false;
+    let mut reload_timer: f32 = 0.0;
+    let mut inspect_timer: f32 = 0.0;
+    let mut ads_on: bool = false;
     let mut input_focused = true;
     let mut generate_armed = false;
     let mut stage_elapsed = 0.0;
@@ -2984,6 +3076,23 @@ async fn main() {
                     move_player(&maze, &mut player.cell, &mut player.x, &mut player.z);
                     player.elapsed += frame_time;
 
+                    // Weapon switching (GCAA-inspired)
+                    if is_key_pressed(KeyCode::Key1) && !weapon_models.is_empty() {
+                        weapon_index = 0;
+                    }
+                    if is_key_pressed(KeyCode::Key2) && weapon_models.len() > 1 {
+                        weapon_index = 1;
+                    }
+                    if is_key_pressed(KeyCode::Key3) && weapon_models.len() > 2 {
+                        weapon_index = 2;
+                    }
+                    // Scope toggle (GCAA-style attachment)
+                    if is_key_pressed(KeyCode::B) {
+                        scope_on = !scope_on;
+                    }
+                    // Recoil decay
+                    weapon_recoil = (weapon_recoil - frame_time * 4.0).max(0.0);
+
                     if let Some(pvp_match) = pvp_match.as_mut() {
                         if pvp_match.started {
                             if is_mouse_button_down(MouseButton::Left)
@@ -2991,6 +3100,7 @@ async fn main() {
                             {
                                 pvp_match.last_shot = player.elapsed;
                                 pvp_match.weapon_fire = 0.16;
+                                weapon_recoil = 0.16;
                                 let shooter = player_pose(&player);
                                 send_match_message(
                                     pvp_match,
@@ -3089,6 +3199,11 @@ async fn main() {
                     72.0_f32.to_radians(),
                 )
             };
+            let fovy = if !is_generating && scope_on {
+                40.0_f32.to_radians()
+            } else {
+                fovy
+            };
             set_camera(&Camera3D {
                 position: camera_position,
                 target: camera_target,
@@ -3114,7 +3229,27 @@ async fn main() {
                                 PvpRole::Host
                             };
                             draw_remote_player(pose, remote_role, pvp_match.remote_fire > 0.0);
+                            if let Some((_, model)) = weapon_models.get(weapon_index) {
+                                draw_gcaa_model(model, pose, weapon_recoil);
+                            }
                         }
+                    }
+                }
+                // First-person weapon view
+                if pvp_match.is_some() {
+                    if let Some((_, model)) = weapon_models.get(weapon_index) {
+                        let forward = vec3(
+                            player.yaw.sin() * 0.9,
+                            -0.25 + weapon_recoil * 0.1,
+                            player.yaw.cos() * 0.9,
+                        );
+                        let wp = PlayerPose {
+                            x: player.x + forward.x,
+                            z: player.z + forward.z,
+                            yaw: player.yaw,
+                            pitch: player.pitch,
+                        };
+                        draw_gcaa_model(model, wp, weapon_recoil);
                     }
                 }
             }
