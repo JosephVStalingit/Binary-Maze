@@ -74,6 +74,11 @@
     }
     #generate-button:hover:enabled { background: #fff; }
     #generate-button:disabled { background: #4b4b49; color: #a0a09b; cursor: default; }
+    #pvp-open-button {
+      width: 100%; height: 48px; margin-top: 10px; border: 1px solid #74746f;
+      background: #19191a; color: #ededE7; font: 12px var(--mono); cursor: pointer;
+    }
+    #pvp-open-button:hover { background: #29292a; }
     .controls { margin-top: 47px; }
     .controls > p { margin: 0 0 12px; color: #b0b0aa; font-size: 12px; }
     .control-row { display: flex; align-items: center; gap: 10px; }
@@ -151,6 +156,39 @@
     }
     .map-card canvas { position: absolute; left: 22px; top: 29px; width: 130px; height: 130px; image-rendering: pixelated; }
     .hud-footer { position: absolute; inset: auto 0 0; height: 39px; padding: 0 24px; display: flex; align-items: center; background: rgba(7,7,8,.9); color: #c9c9c3; font-size: 13px; }
+    .pvp-hud {
+      position: absolute; top: 132px; left: 20px; width: 300px; padding: 12px 14px;
+      border: 1px solid #777772; background: rgba(8,8,9,.84); font: 12px var(--mono);
+    }
+    .pvp-hud strong { display: block; margin-bottom: 7px; color: #f0f0eb; font-size: 13px; }
+    .pvp-hud span { color: #c9c9c3; }
+    .pvp-result {
+      position: absolute; top: 42%; left: 50%; transform: translate(-50%,-50%);
+      padding: 16px 24px; border: 1px solid #deded7; background: rgba(8,8,9,.9);
+      color: #f0f0eb; font: 22px var(--mono); white-space: nowrap;
+    }
+    #weapon-view {
+      display: none; position: absolute; z-index: 2; right: 3vw; bottom: 35px; width: min(36vw, 430px);
+      height: auto; pointer-events: none; transform-origin: 78% 92%;
+      filter: drop-shadow(0 3px 4px rgba(0,0,0,.7));
+    }
+    #weapon-view.is-visible { display: block; }
+    #weapon-view.firing { animation: weapon-kick 130ms ease-out; }
+    #weapon-view.firing #weapon-flash { opacity: 1; }
+    @keyframes weapon-kick { 50% { transform: translate(-5px, 13px) rotate(-1deg); } }
+    .pvp-modal { width: min(520px, calc(100vw - 36px)); max-height: calc(100vh - 36px); overflow-y: auto; }
+    .pvp-modal label { display: block; margin: 15px 0 6px; color: #b7b7b1; font: 11px var(--mono); }
+    .pvp-modal input { width: 100%; height: 40px; padding: 0 10px; border: 1px solid #666660; background: #171718; color: #f0f0eb; font: 13px var(--mono); }
+    .pvp-token-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; }
+    .pvp-token-row button, .pvp-actions button {
+      min-height: 40px; padding: 0 12px; border: 1px solid #666660; background: #1d1d1e;
+      color: #eee; cursor: pointer; font: 12px var(--mono);
+    }
+    .pvp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 16px; }
+    .pvp-actions button:first-child { background: #ededE7; color: #111; }
+    #pvp-status { min-height: 36px; margin: 14px 0 0; color: #c8c8c2; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+    .pvp-privacy { margin: 10px 0 0; color: #92928d; font-size: 11px; line-height: 1.5; }
+    #pvp-open-button:disabled { border-color: #444; color: #777; cursor: default; }
 
     .modal-screen { display: grid; place-items: center; background: rgba(0,0,0,.75); }
     .native-modal {
@@ -278,13 +316,14 @@
               <span>BACKSPACE TO EDIT</span><span id="seed-hint"></span>
             </div>
             <button id="generate-button" type="submit" disabled>GENERATE MAZE</button>
+            <button id="pvp-open-button" type="button">1V1 &nbsp; / &nbsp; OPEN MATCH</button>
           </form>
 
           <div class="controls">
             <p>CONTROLS</p>
             <div class="control-row">
               <span class="keycap">W A S D</span><span class="control-label">MOVE</span>
-              <span class="keycap mouse-key">MOUSE</span><span class="control-label">LOOK</span>
+              <span class="keycap mouse-key">MOUSE</span><span class="control-label">LOOK / FIRE</span>
             </div>
             <p class="control-secondary">SHIFT SPRINT &nbsp;&nbsp; ESC PAUSE</p>
           </div>
@@ -346,11 +385,54 @@
       </div>
       <div class="crosshair" aria-hidden="true"><i></i><b></b></div>
       <div id="look-hint" class="look-hint">CLICK TO CAPTURE MOUSE</div>
+      <div id="pvp-hud" class="pvp-hud" hidden>
+        <strong>1V1 &nbsp; / &nbsp; MATCH</strong>
+        <span id="pvp-score">YOU 100 &nbsp; / &nbsp; RIVAL 100</span>
+      </div>
+      <div id="pvp-result" class="pvp-result" hidden></div>
+      <svg id="weapon-view" viewBox="0 0 430 250" aria-label="Original geometric first-person weapon">
+        <path d="M66 158 187 137 247 148 330 155 350 178 322 192 245 190 210 214 169 214 173 190 108 201 78 187Z" fill="#252527" stroke="#deded7" stroke-width="4"/>
+        <path d="m187 137 60 11 8 34-82 8 7-29Z" fill="#55555a" stroke="#eee" stroke-width="3"/>
+        <path d="m330 155 61 10 16 15-57-2Z" fill="#aaa9a1" stroke="#f4f4ed" stroke-width="3"/>
+        <path d="m178 189 42 1-10 48-40 0Z" fill="#343437" stroke="#bbb" stroke-width="3"/>
+        <path d="m120 164 58-10m-45 38 41-7m86-21 56 5" fill="none" stroke="#f2f2eb" stroke-width="3" opacity=".8"/>
+        <circle cx="271" cy="169" r="5" fill="#f3f3ec"/>
+        <path id="weapon-flash" d="m399 177 24-16-9 17 15 13-27-5Z" fill="#fff" opacity="0"/>
+      </svg>
       <div class="map-card">
         <span>FIELD MAP</span>
         <canvas id="minimap" width="180" height="180" aria-label="Field map"></canvas>
       </div>
-      <div class="hud-footer">W A S D &nbsp; MOVE &nbsp;&nbsp;&nbsp; MOUSE &nbsp; LOOK &nbsp;&nbsp;&nbsp; SHIFT &nbsp; SPRINT &nbsp;&nbsp;&nbsp; R &nbsp; RESTART &nbsp;&nbsp;&nbsp; ESC &nbsp; PAUSE</div>
+      <div class="hud-footer">W A S D &nbsp; MOVE &nbsp;&nbsp;&nbsp; MOUSE &nbsp; LOOK / FIRE &nbsp;&nbsp;&nbsp; SHIFT &nbsp; SPRINT &nbsp;&nbsp;&nbsp; R &nbsp; RESTART &nbsp;&nbsp;&nbsp; ESC &nbsp; PAUSE</div>
+    </section>
+
+    <section id="pvp-screen" class="modal-screen" hidden>
+      <div class="native-modal pvp-modal">
+        <p class="modal-kicker">BINARY MAZE &nbsp; / &nbsp; PEER-TO-PEER</p>
+        <h2>1V1 MATCH</h2>
+        <p class="modal-subtitle">Create a room or join a rival. Both players use the host's maze seed.</p>
+        <label for="pvp-broker">MQTT OVER WSS BROKER</label>
+        <input id="pvp-broker" type="url" value="wss://broker.emqx.io:8084/mqtt" spellcheck="false">
+        <label for="pvp-turn-url">OPTIONAL TURN SERVER</label>
+        <input id="pvp-turn-url" type="text" autocomplete="off" spellcheck="false" placeholder="turn:turn.example.com:3478">
+        <label for="pvp-turn-user">TURN USERNAME</label>
+        <input id="pvp-turn-user" type="text" autocomplete="off" spellcheck="false">
+        <label for="pvp-turn-password">TURN CREDENTIAL</label>
+        <input id="pvp-turn-password" type="password" autocomplete="new-password">
+        <label for="pvp-token">256-BIT ROOM TOKEN (64 HEX CHARACTERS)</label>
+        <div class="pvp-token-row">
+          <input id="pvp-token" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="Generate a token or paste one">
+          <button id="pvp-token-copy" type="button">COPY</button>
+          <button id="pvp-token-generate" type="button">NEW TOKEN</button>
+        </div>
+        <div class="pvp-actions">
+          <button id="pvp-host" type="button">CREATE MATCH</button>
+          <button id="pvp-join" type="button">JOIN MATCH</button>
+        </div>
+        <p id="pvp-status" role="status" aria-live="polite">A public broker can observe room metadata. Use a private broker for private matches.</p>
+        <p class="pvp-privacy">WebRTC uses standard ICE/STUN and the TURN server you configure. Direct connections may reveal network addresses to the peer. The token grants room access, not player identity. No UDP probing is used.</p>
+        <div class="modal-buttons"><button id="pvp-close" type="button">CLOSE</button></div>
+      </div>
     </section>
 
     <section id="pause-screen" class="modal-screen" hidden>
@@ -460,6 +542,18 @@ const ui = {
   seedCount: byId("seed-count"),
   seedHint: byId("seed-hint"),
   generateButton: byId("generate-button"),
+  pvpOpenButton: byId("pvp-open-button"),
+  pvpScreen: byId("pvp-screen"),
+  pvpToken: byId("pvp-token"),
+  pvpBroker: byId("pvp-broker"),
+  pvpTurnUrl: byId("pvp-turn-url"),
+  pvpTurnUser: byId("pvp-turn-user"),
+  pvpTurnPassword: byId("pvp-turn-password"),
+  pvpStatus: byId("pvp-status"),
+  pvpHud: byId("pvp-hud"),
+  pvpScore: byId("pvp-score"),
+  pvpResult: byId("pvp-result"),
+  weaponView: byId("weapon-view"),
   stageNumber: byId("stage-number"),
   stageTitle: byId("stage-title"),
   stageDescription: byId("stage-description"),
@@ -480,6 +574,7 @@ const ui = {
   skipStage: byId("skip-stage"),
   hudSeed: byId("hud-seed"),
   hudCell: byId("hud-cell"),
+  hudFooter: document.querySelector(".hud-footer"),
   lookHint: byId("look-hint"),
   minimap: byId("minimap"),
   errorScreen: byId("error-screen"),
@@ -538,7 +633,403 @@ const state = {
   playElapsed: 0,
   keys: new Set(),
   lastFrame: 0,
+  pvp: null,
+  localRole: null,
+  remotePose: null,
+  remoteAvatar: null,
+  lastNetSend: 0,
+  lastShot: 0,
+  lastLocalShot: 0,
+  fireHeld: false,
+  remoteShotAt: 0,
+  hpHost: 100,
+  hpGuest: 100,
+  winner: null,
 };
+
+const MQTT_ENCODER = new TextEncoder();
+const MQTT_DECODER = new TextDecoder();
+
+function mqttString(value) {
+  const bytes = MQTT_ENCODER.encode(value);
+  if (bytes.length > 65535) throw new Error("MQTT string exceeds the protocol limit.");
+  return new Uint8Array([bytes.length >> 8, bytes.length & 255, ...bytes]);
+}
+
+function mqttPacket(header, body) {
+  let remaining = body.length;
+  const length = [];
+  do {
+    let digit = remaining % 128;
+    remaining = Math.floor(remaining / 128);
+    if (remaining > 0) digit |= 0x80;
+    length.push(digit);
+  } while (remaining > 0);
+  const packet = new Uint8Array(1 + length.length + body.length);
+  packet[0] = header;
+  packet.set(length, 1);
+  packet.set(body, 1 + length.length);
+  return packet;
+}
+
+class MqttSocket {
+  constructor(url, clientId, onPublish) {
+    this.url = url;
+    this.clientId = clientId;
+    this.onPublish = onPublish;
+    this.socket = null;
+    this.packetId = 0;
+    this.subscriptions = new Map();
+    this.connected = false;
+    this.closed = false;
+  }
+
+  async connect() {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("MQTT broker connection timed out."));
+        this.socket?.close();
+      }, 12000);
+      try {
+        this.socket = new WebSocket(this.url, ["mqtt"]);
+      } catch (error) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(error);
+        return;
+      }
+      this.socket.binaryType = "arraybuffer";
+      this.socket.onopen = () => {
+        try {
+          const body = [
+            ...mqttString("MQTT"),
+            4, 2, 0, 30,
+            ...mqttString(this.clientId),
+          ];
+          this.socket.send(mqttPacket(0x10, new Uint8Array(body)));
+        } catch (error) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timeout);
+            reject(error);
+          }
+        }
+      };
+      this.socket.onmessage = (event) => {
+        try {
+          this.handlePacket(new Uint8Array(event.data), () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            this.connected = true;
+            resolve();
+          });
+        } catch (error) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timeout);
+            reject(error);
+          } else {
+            console.error("MQTT packet error:", error);
+            setPvpStatus(`MQTT signaling error: ${error.message}`);
+          }
+        }
+      };
+      this.socket.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error("Unable to connect to the MQTT WebSocket broker."));
+      };
+      this.socket.onclose = () => {
+        const wasConnected = this.connected;
+        this.connected = false;
+        if (wasConnected && !this.closed) {
+          setPvpStatus("MQTT signaling connection was lost.");
+          showConnectionLost();
+        }
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          reject(new Error("MQTT broker closed the connection."));
+        }
+      };
+    });
+    this.pingTimer = setInterval(() => {
+      if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(new Uint8Array([0xc0, 0]));
+    }, 20000);
+  }
+
+  handlePacket(packet, onConnack) {
+    let offset = 0;
+    while (offset < packet.length) {
+      const header = packet[offset++];
+      let remaining = 0;
+      let multiplier = 1;
+      let digit;
+      do {
+        if (offset >= packet.length || multiplier > 128 ** 3) throw new Error("Malformed MQTT packet length.");
+        digit = packet[offset++];
+        remaining += (digit & 0x7f) * multiplier;
+        multiplier *= 128;
+      } while (digit & 0x80);
+      const end = offset + remaining;
+      if (end > packet.length) throw new Error("Truncated MQTT packet.");
+      const type = header >> 4;
+      if (type === 2) {
+        if (remaining !== 2 || packet[offset + 1] !== 0) throw new Error("MQTT broker rejected the connection.");
+        onConnack();
+      } else if (type === 9) {
+        const id = (packet[offset] << 8) | packet[offset + 1];
+        const complete = this.subscriptions.get(id);
+        if (!complete) throw new Error("Unexpected MQTT subscription acknowledgement.");
+        this.subscriptions.delete(id);
+        if (packet[offset + 2] === 0x80) throw new Error("MQTT broker refused the room subscription.");
+        complete();
+      } else if (type === 3) {
+        const topicLength = (packet[offset] << 8) | packet[offset + 1];
+        const topicStart = offset + 2;
+        const topic = MQTT_DECODER.decode(packet.subarray(topicStart, topicStart + topicLength));
+        let payloadStart = topicStart + topicLength;
+        if (((header >> 1) & 3) > 0) payloadStart += 2;
+        this.onPublish(topic, MQTT_DECODER.decode(packet.subarray(payloadStart, end)));
+      } else if (type === 12) {
+        this.socket.send(new Uint8Array([0xd0, 0]));
+      } else if (type !== 13) {
+        throw new Error(`Unexpected MQTT packet type ${type}.`);
+      }
+      offset = end;
+    }
+  }
+
+  subscribe(topic) {
+    const id = (this.packetId % 65535) + 1;
+    this.packetId = id;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.subscriptions.delete(id);
+        reject(new Error("MQTT room subscription timed out."));
+      }, 12000);
+      this.subscriptions.set(id, () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      const body = new Uint8Array([id >> 8, id & 255, ...mqttString(topic), 0]);
+      try {
+        this.socket.send(mqttPacket(0x82, body));
+      } catch (error) {
+        this.subscriptions.delete(id);
+        clearTimeout(timeout);
+        reject(error);
+      }
+    });
+  }
+
+  publish(topic, value) {
+    if (!this.connected || this.socket?.readyState !== WebSocket.OPEN) {
+      throw new Error("MQTT signaling connection is not open.");
+    }
+    const payload = MQTT_ENCODER.encode(value);
+    const body = new Uint8Array([...mqttString(topic), ...payload]);
+    this.socket.send(mqttPacket(0x30, body));
+  }
+
+  close() {
+    this.closed = true;
+    clearInterval(this.pingTimer);
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(new Uint8Array([0xe0, 0]));
+    this.socket?.close();
+  }
+}
+
+class PvpSession {
+  constructor(role, token, brokerUrl, seed, turnConfig) {
+    this.role = role;
+    this.token = token;
+    this.seed = seed;
+    this.turnConfig = turnConfig;
+    this.brokerUrl = brokerUrl;
+    this.clientId = `bm-${randomHex(12)}`;
+    this.topic = `binary-maze/v1/${token}`;
+    this.peer = null;
+    this.channel = null;
+    this.mqtt = null;
+    this.remoteId = null;
+    this.pendingCandidates = [];
+    this.localCandidates = [];
+    this.offerTimer = null;
+  }
+
+  async start() {
+    const iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
+    if (this.turnConfig.url) {
+      if (!this.turnConfig.user || !this.turnConfig.password) {
+        throw new Error("TURN server requires both a username and credential.");
+      }
+      iceServers.push({
+        urls: this.turnConfig.url,
+        username: this.turnConfig.user,
+        credential: this.turnConfig.password,
+      });
+    }
+    this.peer = new RTCPeerConnection({ iceServers });
+    this.peer.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      const candidate = event.candidate.toJSON();
+      this.localCandidates.push(candidate);
+      if (this.role === "guest" || this.remoteId) this.signal("candidate", candidate);
+    };
+    this.peer.onconnectionstatechange = () => {
+      if (this.peer.connectionState === "failed") {
+        setPvpStatus("WebRTC connection failed. Configure a reachable TURN service and retry.");
+        showConnectionLost();
+      } else if (this.peer.connectionState === "disconnected") {
+        setPvpStatus("Peer connection interrupted. Waiting for ICE to recover…");
+      }
+    };
+    this.mqtt = new MqttSocket(this.brokerUrl, this.clientId, (topic, payload) => {
+      if (topic !== this.topic) return;
+      try {
+        const signal = JSON.parse(payload);
+        if (signal.from === this.clientId) return;
+        this.receiveSignal(signal).catch((error) => {
+          console.error("WebRTC signaling error:", error);
+          setPvpStatus(`Signaling failed: ${error.message}`);
+        });
+      } catch (error) {
+        console.error("Invalid signaling message:", error);
+        setPvpStatus("Received invalid signaling data.");
+      }
+    });
+    await this.mqtt.connect();
+    await this.mqtt.subscribe(this.topic);
+    if (this.role === "host") {
+      this.remoteId = null;
+      this.configureChannel(this.peer.createDataChannel("binary-maze-v1", { ordered: true }));
+      await this.createOffer();
+      this.offerTimer = setInterval(() => {
+        if (!this.channel || this.channel.readyState !== "open") this.signal("offer", this.peer.localDescription);
+        else clearInterval(this.offerTimer);
+      }, 1500);
+      setPvpStatus("Room is ready. Send the 64-character token to your opponent.");
+    } else {
+      this.peer.ondatachannel = (event) => this.configureChannel(event.channel);
+      this.signal("join", {});
+      setPvpStatus("Room joined. Waiting for host offer…");
+    }
+  }
+
+  async createOffer() {
+    const offer = await this.peer.createOffer();
+    await this.peer.setLocalDescription(offer);
+    this.signal("offer", this.peer.localDescription);
+  }
+
+  signal(kind, data) {
+    if (!this.mqtt) return;
+    try {
+      this.mqtt.publish(this.topic, JSON.stringify({
+        from: this.clientId,
+        role: this.role,
+        kind,
+        data,
+      }));
+    } catch (error) {
+      console.error("Unable to publish WebRTC signaling data:", error);
+      setPvpStatus(`Unable to send signaling data: ${error.message}`);
+    }
+  }
+
+  async receiveSignal(signal) {
+    if (!signal || typeof signal.kind !== "string" || !signal.data) return;
+    if (signal.kind === "join" && this.role === "host") {
+      if (this.remoteId && this.remoteId !== signal.from) return;
+      this.remoteId = signal.from;
+      this.signal("offer", this.peer.localDescription);
+      for (const candidate of this.localCandidates) this.signal("candidate", candidate);
+      return;
+    }
+    if (signal.kind === "offer" && this.role === "guest") {
+      if (this.remoteId && this.remoteId !== signal.from) return;
+      this.remoteId = signal.from;
+      if (this.peer.remoteDescription) return;
+      await this.peer.setRemoteDescription(signal.data);
+      for (const candidate of this.pendingCandidates.splice(0)) await this.peer.addIceCandidate(candidate);
+      const answer = await this.peer.createAnswer();
+      await this.peer.setLocalDescription(answer);
+      this.signal("answer", this.peer.localDescription);
+      setPvpStatus("Exchanging ICE candidates…");
+      return;
+    }
+    if (signal.from !== this.remoteId && this.remoteId) return;
+    if (signal.kind === "answer" && this.role === "host") {
+      if (!this.peer.remoteDescription) {
+        await this.peer.setRemoteDescription(signal.data);
+        for (const candidate of this.pendingCandidates.splice(0)) await this.peer.addIceCandidate(candidate);
+      }
+    } else if (signal.kind === "candidate") {
+      if (!this.peer.remoteDescription) this.pendingCandidates.push(signal.data);
+      else await this.peer.addIceCandidate(signal.data);
+    }
+  }
+
+  configureChannel(channel) {
+    this.channel = channel;
+    channel.onopen = () => {
+      setPvpStatus("Peer connected. Preparing the shared maze…");
+      if (this.role === "host") {
+        ui.pvpScreen.hidden = true;
+        startJourney(this.seed);
+        this.send({ type: "start", seed: this.seed });
+      }
+    };
+    channel.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data);
+        handlePvpMessage(message);
+      } catch (error) {
+        console.error("Invalid peer data:", error);
+        setPvpStatus("Received invalid player data.");
+      }
+    };
+    channel.onclose = () => {
+      if (state.pvp === this) {
+        setPvpStatus("Peer disconnected.");
+        showConnectionLost();
+      }
+    };
+    channel.onerror = () => setPvpStatus("Peer data channel error.");
+  }
+
+  send(message) {
+    if (this.channel?.readyState === "open") this.channel.send(JSON.stringify(message));
+  }
+
+  close() {
+    clearInterval(this.offerTimer);
+    this.channel?.close();
+    this.peer?.close();
+    this.mqtt?.close();
+  }
+}
+
+function randomHex(bytes) {
+  const values = crypto.getRandomValues(new Uint8Array(bytes));
+  return Array.from(values, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+function setPvpStatus(message) {
+  ui.pvpStatus.textContent = message;
+}
+
+function showConnectionLost() {
+  if (state.mode !== "playing") return;
+  ui.pvpResult.textContent = "CONNECTION LOST";
+  ui.pvpResult.hidden = false;
+}
 
 function showError(message) {
   ui.errorScreen.hidden = false;
@@ -1338,6 +1829,10 @@ function startJourney(seed) {
   state.activeSeed = seed;
   state.maze = generateMaze(seed);
   state.mode = "cinematic";
+  state.hpHost = 100;
+  state.hpGuest = 100;
+  state.winner = null;
+  state.remotePose = null;
   state.keys.clear();
   titleBackdrop.visible = false;
   ui.title.hidden = true;
@@ -1355,23 +1850,59 @@ function enterMaze() {
   ui.pause.hidden = true;
   ui.win.hidden = true;
   ui.hud.hidden = false;
+  ui.pvpHud.hidden = !state.pvp;
+  ui.weaponView.classList.toggle("is-visible", Boolean(state.pvp));
+  ui.hudFooter.textContent = state.pvp
+    ? "W A S D  MOVE     MOUSE  LOOK / FIRE     SHIFT  SPRINT     I  EXIT MATCH     ESC  PAUSE"
+    : "W A S D  MOVE     MOUSE  LOOK     SHIFT  SPRINT     R  RESTART     ESC  PAUSE";
+  ui.pvpResult.hidden = true;
   worldBuild.wallSheetMesh.visible = true;
   worldBuild.buildLineData.lines.visible = false;
   worldBuild.finalLineData.lines.visible = true;
-  state.yaw = startingYaw(state.maze);
+  state.yaw = state.localRole === "guest" ? startingYawAt(state.maze, ROOM_SIZE * ROOM_SIZE - 1) : startingYaw(state.maze);
   state.pitch = 0;
   state.playElapsed = 0;
+  state.lastNetSend = 0;
+  state.lastShot = 0;
+  state.lastLocalShot = 0;
+  state.fireHeld = false;
+  state.remoteShotAt = 0;
+  state.remoteShotAt = 0;
   camera.up.set(0, 1, 0);
   camera.fov = 72;
   camera.updateProjectionMatrix();
-  camera.position.set(-ROOM_SIZE + 1, 1.45, -ROOM_SIZE + 1);
+  camera.position.set(
+    state.localRole === "guest" ? ROOM_SIZE - 1 : -ROOM_SIZE + 1,
+    1.45,
+    state.localRole === "guest" ? ROOM_SIZE - 1 : -ROOM_SIZE + 1,
+  );
   camera.rotation.set(0, Math.PI + state.yaw, 0, "YXZ");
+  if (state.pvp) {
+    const remoteCell = state.localRole === "host" ? ROOM_SIZE * ROOM_SIZE - 1 : 0;
+    state.remotePose = {
+      x: state.localRole === "host" ? ROOM_SIZE - 1 : -ROOM_SIZE + 1,
+      z: state.localRole === "host" ? ROOM_SIZE - 1 : -ROOM_SIZE + 1,
+      yaw: startingYawAt(state.maze, remoteCell),
+      pitch: 0,
+    };
+    if (state.remoteAvatar) scene.remove(state.remoteAvatar);
+    state.remoteAvatar = createRemoteAvatar();
+    state.remoteAvatar.position.set(state.remotePose.x, 0, state.remotePose.z);
+    scene.add(state.remoteAvatar);
+  } else if (state.remoteAvatar) {
+    scene.remove(state.remoteAvatar);
+    state.remoteAvatar = null;
+  }
   updateHud();
   ui.lookHint.classList.toggle("is-locked", state.pointerLocked);
 }
 
 function startingYaw(maze) {
-  const open = maze.cells[0].open;
+  return startingYawAt(maze, 0);
+}
+
+function startingYawAt(maze, cellIndex) {
+  const open = maze.cells[cellIndex].open;
   if (open[2]) return 0;
   if (open[1]) return Math.PI / 2;
   if (open[0]) return Math.PI;
@@ -1379,8 +1910,50 @@ function startingYaw(maze) {
   throw new Error("The connected maze start has no open path.");
 }
 
+function createRemoteAvatar() {
+  const avatar = new THREE.Group();
+  const armor = new THREE.MeshStandardMaterial({ color: 0xc3c3bc, roughness: 0.72 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x29292b, roughness: 0.6 });
+  const parts = [
+    [new THREE.BoxGeometry(0.58, 0.72, 0.34), armor, 0, 1.04, 0],
+    [new THREE.SphereGeometry(0.25, 12, 8), armor, 0, 1.62, 0],
+    [new THREE.BoxGeometry(0.22, 0.68, 0.24), trim, -0.42, 1.03, 0],
+    [new THREE.BoxGeometry(0.22, 0.68, 0.24), trim, 0.42, 1.03, 0],
+    [new THREE.BoxGeometry(0.23, 0.52, 0.26), armor, -0.17, 0.35, 0],
+    [new THREE.BoxGeometry(0.23, 0.52, 0.26), armor, 0.17, 0.35, 0],
+  ];
+  for (const [geometry, material, x, y, z] of parts) {
+    const part = new THREE.Mesh(geometry, material);
+    part.position.set(x, y, z);
+    avatar.add(part);
+    makeOutline(part, 0x111112, 0.9);
+  }
+  const marker = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.14, 0.52),
+    new THREE.MeshStandardMaterial({ color: 0xf0f0eb, roughness: 0.5 }),
+  );
+  marker.position.set(0, 1.08, -0.34);
+  avatar.add(marker);
+  return avatar;
+}
+
+function leavePvp() {
+  state.pvp?.close();
+  state.pvp = null;
+  state.localRole = null;
+  state.remotePose = null;
+  if (state.remoteAvatar) {
+    scene.remove(state.remoteAvatar);
+    state.remoteAvatar = null;
+  }
+  ui.pvpHud.hidden = true;
+  ui.pvpResult.hidden = true;
+  ui.weaponView.classList.remove("is-visible");
+}
+
 function showTitle(seed = state.activeSeed) {
   if (document.pointerLockElement === ui.viewport) document.exitPointerLock();
+  if (state.pvp) leavePvp();
   state.mode = "title";
   state.keys.clear();
   titleBackdrop.visible = true;
@@ -1396,6 +1969,9 @@ function showTitle(seed = state.activeSeed) {
   ui.hud.hidden = true;
   ui.pause.hidden = true;
   ui.win.hidden = true;
+  ui.pvpHud.hidden = true;
+  ui.pvpResult.hidden = true;
+  ui.weaponView.classList.remove("is-visible");
   ui.seedInput.value = seed;
   updateSeedCount();
 }
@@ -1418,6 +1994,7 @@ function resumeGame() {
 }
 
 function finishGame() {
+  if (state.pvp) return;
   state.mode = "won";
   state.keys.clear();
   ui.hud.hidden = true;
@@ -1434,6 +2011,10 @@ function finishGame() {
 }
 
 function replayMaze() {
+  if (state.pvp) {
+    setPvpStatus("Restarting ends this match; use EXIT GAME to leave.");
+    return;
+  }
   if (!state.maze || !worldBuild) return;
   enterMaze();
 }
@@ -1472,7 +2053,7 @@ function circleHitsWall(x, z) {
 }
 
 function updateMovement(delta) {
-  if (state.mode !== "playing") return;
+  if (state.mode !== "playing" || state.winner) return;
   if (state.keys.has("ArrowLeft")) state.yaw -= 1.8 * delta;
   if (state.keys.has("ArrowRight")) state.yaw += 1.8 * delta;
   const forwardInput = Number(state.keys.has("KeyW")) - Number(state.keys.has("KeyS"));
@@ -1553,6 +2134,17 @@ function drawMinimap() {
   context.beginPath();
   context.arc((playerCellX + 0.5) * cellSize, (playerCellY + 0.5) * cellSize, cellSize * 0.2, 0, Math.PI * 2);
   context.fill();
+  if (state.pvp && state.remotePose) {
+    const rivalX = THREE.MathUtils.clamp(Math.floor((state.remotePose.x + ROOM_SIZE) / 2), 0, ROOM_SIZE - 1);
+    const rivalY = THREE.MathUtils.clamp(Math.floor((state.remotePose.z + ROOM_SIZE) / 2), 0, ROOM_SIZE - 1);
+    context.beginPath();
+    context.arc((rivalX + 0.5) * cellSize, (rivalY + 0.5) * cellSize, cellSize * 0.27, 0, Math.PI * 2);
+    context.fillStyle = "#080809";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = "#f5f5ef";
+    context.stroke();
+  }
 }
 
 function updateHud() {
@@ -1565,7 +2157,149 @@ function updateHud() {
   ui.hudSeed.textContent = `SEED  ${seedLabel}`;
   ui.hudCell.textContent =
     `CELL ${String(cellY * ROOM_SIZE + cellX + 1).padStart(2, "0")} / 169     ${timer}`;
+  if (state.pvp) {
+    const mine = state.localRole === "host" ? state.hpHost : state.hpGuest;
+    const rival = state.localRole === "host" ? state.hpGuest : state.hpHost;
+    ui.pvpScore.textContent = `YOU ${mine}  /  RIVAL ${rival}`;
+  }
   drawMinimap();
+}
+
+function currentPose() {
+  return {
+    x: camera.position.x,
+    z: camera.position.z,
+    yaw: state.yaw,
+    pitch: state.pitch,
+  };
+}
+
+function isValidPose(pose) {
+  return pose && Number.isFinite(pose.x) && Number.isFinite(pose.z)
+    && Number.isFinite(pose.yaw) && Number.isFinite(pose.pitch)
+    && Math.abs(pose.x) < ROOM_SIZE && Math.abs(pose.z) < ROOM_SIZE
+    && Math.abs(pose.pitch) <= 0.9;
+}
+
+function handlePvpMessage(message) {
+  if (!state.pvp || !message || typeof message.type !== "string") return;
+  if (message.type === "start" && state.localRole === "guest") {
+    if (typeof message.seed !== "string" || !message.seed.length || Array.from(message.seed).length > 32) {
+      setPvpStatus("Host sent an invalid maze seed.");
+      return;
+    }
+    ui.pvpScreen.hidden = true;
+    startJourney(message.seed);
+    return;
+  }
+  if (message.type === "pose" && state.localRole === "host" && isValidPose(message.pose)) {
+    state.remotePose = message.pose;
+  } else if (message.type === "shoot" && state.localRole === "host" && isValidPose(message.pose)) {
+    resolveShot("guest", message.pose);
+  } else if (message.type === "fire") {
+    state.remoteShotAt = performance.now();
+  } else if (message.type === "state" && state.localRole === "guest") {
+    if (isValidPose(message.pose)) state.remotePose = message.pose;
+    if (Number.isInteger(message.hpHost) && Number.isInteger(message.hpGuest)) {
+      state.hpHost = THREE.MathUtils.clamp(message.hpHost, 0, 100);
+      state.hpGuest = THREE.MathUtils.clamp(message.hpGuest, 0, 100);
+    }
+    if (message.winner === "host" || message.winner === "guest") setMatchWinner(message.winner);
+  }
+}
+
+function resolveShot(shooterRole, shooterPose) {
+  if (!state.pvp || state.winner || !isValidPose(shooterPose)) return;
+  const now = performance.now();
+  if (now - state.lastShot < 220) return;
+  state.lastShot = now;
+  const targetPose = shooterRole === state.localRole ? state.remotePose : currentPose();
+  if (!isValidPose(targetPose) || !shotHitsTarget(shooterPose, targetPose)) return;
+  if (shooterRole === "host") state.hpGuest = Math.max(0, state.hpGuest - 25);
+  else state.hpHost = Math.max(0, state.hpHost - 25);
+  if (state.hpHost === 0) setMatchWinner("guest");
+  if (state.hpGuest === 0) setMatchWinner("host");
+}
+
+function firePvpShot() {
+  if (!state.pvp || state.mode !== "playing" || state.winner) return;
+  const now = performance.now();
+  if (now - state.lastLocalShot < 240) return;
+  state.lastLocalShot = now;
+  playWeaponFire();
+  state.pvp.send({ type: "fire" });
+  if (state.localRole === "host") {
+    resolveShot("host", currentPose());
+  } else {
+    state.pvp.send({ type: "shoot", pose: currentPose() });
+  }
+}
+
+function shotHitsTarget(shooter, target) {
+  const origin = { x: shooter.x, y: 1.45, z: shooter.z };
+  const direction = {
+    x: Math.sin(shooter.yaw) * Math.cos(shooter.pitch),
+    y: Math.sin(shooter.pitch),
+    z: Math.cos(shooter.yaw) * Math.cos(shooter.pitch),
+  };
+  const toTarget = { x: target.x - origin.x, y: 1.0 - origin.y, z: target.z - origin.z };
+  const distance = Math.hypot(toTarget.x, toTarget.y, toTarget.z);
+  if (distance > 30) return false;
+  const projection = toTarget.x * direction.x + toTarget.y * direction.y + toTarget.z * direction.z;
+  if (projection <= 0 || projection > distance + 0.1) return false;
+  const missX = toTarget.x - direction.x * projection;
+  const missY = toTarget.y - direction.y * projection;
+  const missZ = toTarget.z - direction.z * projection;
+  if (missX * missX + missY * missY + missZ * missZ > 0.55 * 0.55) return false;
+  const steps = Math.ceil(projection / 0.12);
+  for (let step = 1; step < steps; step += 1) {
+    const ratio = step / steps;
+    const gridX = Math.floor(origin.x + direction.x * projection * ratio + ROOM_SIZE);
+    const gridY = Math.floor(origin.z + direction.z * projection * ratio + ROOM_SIZE);
+    if (gridX < 0 || gridY < 0 || gridX >= GRID_SIZE || gridY >= GRID_SIZE) return false;
+    if (state.maze.layout[gridY * GRID_SIZE + gridX] === 1) return false;
+  }
+  return true;
+}
+
+function playWeaponFire() {
+  ui.weaponView.classList.remove("firing");
+  void ui.weaponView.getBoundingClientRect();
+  ui.weaponView.classList.add("firing");
+  setTimeout(() => ui.weaponView.classList.remove("firing"), 150);
+}
+
+function setMatchWinner(role) {
+  if (state.winner) return;
+  state.winner = role;
+  state.keys.clear();
+  ui.pvpResult.textContent = role === state.localRole ? "VICTORY" : "DEFEAT";
+  ui.pvpResult.hidden = false;
+}
+
+function updatePvpFrame(now) {
+  if (!state.pvp || state.mode !== "playing") return;
+  if (state.fireHeld) firePvpShot();
+  if (state.remoteAvatar && state.remotePose) {
+    const blend = 0.28;
+    state.remoteAvatar.position.x += (state.remotePose.x - state.remoteAvatar.position.x) * blend;
+    state.remoteAvatar.position.z += (state.remotePose.z - state.remoteAvatar.position.z) * blend;
+    state.remoteAvatar.rotation.y = Math.PI + state.remotePose.yaw;
+    state.remoteAvatar.rotation.x = now - state.remoteShotAt < 100 ? -0.12 : 0;
+  }
+  if (now - state.lastNetSend < 50) return;
+  state.lastNetSend = now;
+  if (state.localRole === "host") {
+    state.pvp.send({
+      type: "state",
+      pose: currentPose(),
+      hpHost: state.hpHost,
+      hpGuest: state.hpGuest,
+      winner: state.winner,
+    });
+  } else {
+    state.pvp.send({ type: "pose", pose: currentPose() });
+  }
 }
 
 function updateCinematic(delta) {
@@ -1603,9 +2337,10 @@ function animate(now) {
   if (state.mode === "playing") {
     state.playElapsed += delta;
     updateMovement(delta);
+    updatePvpFrame(now);
     const cellX = Math.floor((camera.position.x + ROOM_SIZE) / 2);
     const cellY = Math.floor((camera.position.z + ROOM_SIZE) / 2);
-    if (cellX >= ROOM_SIZE - 1 && cellY >= ROOM_SIZE - 1) finishGame();
+    if (!state.pvp && cellX >= ROOM_SIZE - 1 && cellY >= ROOM_SIZE - 1) finishGame();
     if (now - state.lastHudUpdate > 120) {
       updateHud();
       state.lastHudUpdate = now;
@@ -1637,10 +2372,98 @@ function resize() {
   }
 }
 
+function openPvpDialog() {
+  if (!ui.pvpToken.value) ui.pvpToken.value = randomHex(32);
+  setPvpStatus("Create a room as host, or paste the host's token to join.");
+  ui.pvpScreen.hidden = false;
+}
+
+async function beginPvp(role) {
+  if (state.pvp) {
+    setPvpStatus("A match session is already active. Close it before starting another.");
+    return;
+  }
+  const seed = ui.seedInput.value;
+  if (role === "host" && !seed.length) {
+    setPvpStatus("Enter a maze seed on the title screen before creating a match.");
+    return;
+  }
+  const token = ui.pvpToken.value.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(token)) {
+    setPvpStatus("Room token must contain exactly 64 hexadecimal characters.");
+    return;
+  }
+  let broker;
+  try {
+    broker = new URL(ui.pvpBroker.value.trim());
+  } catch {
+    setPvpStatus("Enter a valid MQTT-over-WebSocket broker URL.");
+    return;
+  }
+  if (broker.protocol !== "wss:") {
+    setPvpStatus("The signaling broker must use secure WSS.");
+    return;
+  }
+  const turnConfig = {
+    url: ui.pvpTurnUrl.value.trim(),
+    user: ui.pvpTurnUser.value.trim(),
+    password: ui.pvpTurnPassword.value,
+  };
+  if (turnConfig.url && !/^turns?:[^\s]+$/i.test(turnConfig.url)) {
+    setPvpStatus("TURN URL must use the turn: or turns: scheme.");
+    return;
+  }
+  if (turnConfig.url && (!turnConfig.user || !turnConfig.password)) {
+    setPvpStatus("TURN server requires both a username and credential.");
+    return;
+  }
+  if (!window.RTCPeerConnection || !window.WebSocket || !window.crypto?.getRandomValues) {
+    setPvpStatus("This browser does not support the required WebRTC, WebSocket, or secure random APIs.");
+    return;
+  }
+
+  const session = new PvpSession(role, token, broker.href, seed, turnConfig);
+  state.pvp = session;
+  state.localRole = role;
+  setPvpStatus("Connecting to the signaling broker…");
+  try {
+    await session.start();
+  } catch (error) {
+    session.close();
+    if (state.pvp === session) {
+      state.pvp = null;
+      state.localRole = null;
+    }
+    console.error("Unable to start PvP session:", error);
+    setPvpStatus(`Unable to start match: ${error.message}`);
+  }
+}
+
 ui.seedInput.addEventListener("input", updateSeedCount);
 ui.seedForm.addEventListener("submit", (event) => {
   event.preventDefault();
   startJourney(ui.seedInput.value);
+});
+ui.pvpOpenButton.addEventListener("click", openPvpDialog);
+byId("pvp-token-generate").addEventListener("click", () => { ui.pvpToken.value = randomHex(32); });
+byId("pvp-token-copy").addEventListener("click", async () => {
+  if (!/^[0-9a-fA-F]{64}$/.test(ui.pvpToken.value.trim())) {
+    setPvpStatus("Generate a valid 64-character room token before copying.");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(ui.pvpToken.value.trim());
+    setPvpStatus("Room token copied. Send it privately to your opponent.");
+  } catch (error) {
+    console.error("Unable to copy the room token:", error);
+    setPvpStatus("Clipboard access was denied. Select and copy the token manually.");
+  }
+});
+byId("pvp-host").addEventListener("click", () => beginPvp("host"));
+byId("pvp-join").addEventListener("click", () => beginPvp("guest"));
+byId("pvp-close").addEventListener("click", () => {
+  leavePvp();
+  ui.pvpScreen.hidden = true;
 });
 ui.skipStage.addEventListener("click", nextStage);
 byId("resume-button").addEventListener("click", resumeGame);
@@ -1654,7 +2477,10 @@ window.addEventListener("keydown", (event) => {
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
   if (event.code === "Escape") {
     event.preventDefault();
-    if (state.mode === "playing") pauseGame();
+    if (!ui.pvpScreen.hidden) {
+      leavePvp();
+      ui.pvpScreen.hidden = true;
+    } else if (state.mode === "playing") pauseGame();
     else if (state.mode === "paused") resumeGame();
     return;
   }
@@ -1669,21 +2495,32 @@ window.addEventListener("keydown", (event) => {
       state.keys.add(event.code);
     }
     if (event.code === "KeyI") showTitle(state.activeSeed);
-    if (event.code === "KeyR") replayMaze();
+    if (event.code === "KeyR" && !state.pvp) replayMaze();
   }
 });
 
 window.addEventListener("keyup", (event) => state.keys.delete(event.code));
-window.addEventListener("blur", () => state.keys.clear());
+window.addEventListener("mouseup", () => { state.fireHeld = false; });
+window.addEventListener("blur", () => {
+  state.keys.clear();
+  state.fireHeld = false;
+});
 window.addEventListener("resize", resize);
+window.addEventListener("pagehide", leavePvp);
 
 ui.viewport.addEventListener("click", () => {
   if (state.mode !== "playing" || document.pointerLockElement === ui.viewport) return;
   ui.viewport.requestPointerLock?.();
 });
+ui.viewport.addEventListener("mousedown", (event) => {
+  if (event.button !== 0 || !state.pointerLocked || state.mode !== "playing" || !state.pvp) return;
+  state.fireHeld = true;
+  firePvpShot();
+});
 
 document.addEventListener("pointerlockchange", () => {
   state.pointerLocked = document.pointerLockElement === ui.viewport;
+  if (!state.pointerLocked) state.fireHeld = false;
   ui.lookHint.classList.toggle("is-locked", state.pointerLocked);
 });
 

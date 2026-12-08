@@ -1,4 +1,7 @@
 use macroquad::prelude::*;
+mod pvp;
+use pvp::{generate_room_token, NetEvent, PvpConfig, PvpRole, PvpSession};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 const MAZE_WIDTH: usize = 13;
@@ -32,6 +35,56 @@ const DIRECTIONS: [(isize, isize, usize); 4] =
 
 fn is_creator_seed(seed: &str) -> bool {
     seed == CREATOR_SEED
+}
+
+struct PvpOptions {
+    token: String,
+    broker_url: String,
+    turn_url: String,
+    turn_username: String,
+    turn_credential: String,
+    status: String,
+    focused_field: Option<usize>,
+}
+
+impl Default for PvpOptions {
+    fn default() -> Self {
+        Self {
+            token: String::new(),
+            broker_url: "wss://broker.emqx.io:8084/mqtt".to_owned(),
+            turn_url: String::new(),
+            turn_username: String::new(),
+            turn_credential: String::new(),
+            status: "Share a private room token with your opponent.".to_owned(),
+            focused_field: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlayerPose {
+    x: f32,
+    z: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeedEntryAction {
+    None,
+    Generate,
+    OpenPvp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PvpMenuAction {
+    None,
+    Close,
+    GenerateToken,
+    CopyToken,
+    Host,
+    Join,
+    Cancel,
 }
 
 #[derive(Clone, Copy)]
@@ -1317,6 +1370,8 @@ fn move_player(maze: &Maze, cell: &mut (usize, usize), x: &mut f32, z: &mut f32)
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GameState {
     SeedEntry,
+    PvpSetup,
+    PvpConnecting,
     Encoding,
     Algorithm,
     Blueprint,
@@ -1324,6 +1379,65 @@ enum GameState {
     Playing,
     Paused,
     Won,
+}
+
+struct PvpMatch {
+    session: PvpSession,
+    role: PvpRole,
+    started: bool,
+    remote_pose: Option<PlayerPose>,
+    rendered_pose: Option<PlayerPose>,
+    hp_host: u8,
+    hp_guest: u8,
+    winner: Option<PvpRole>,
+    last_sync: f32,
+    last_shot: f32,
+    last_remote_shot: f32,
+    remote_fire: f32,
+    weapon_fire: f32,
+}
+
+fn create_pvp_match(
+    role: PvpRole,
+    options: &mut PvpOptions,
+    seed: &str,
+) -> Result<PvpMatch, String> {
+    let mut token = options.token.trim().to_ascii_lowercase();
+    if role == PvpRole::Host && !is_room_token(&token) {
+        token = generate_room_token()?;
+    }
+    if !is_room_token(&token) {
+        return Err("Room token must contain exactly 64 hexadecimal characters.".to_owned());
+    }
+    options.token = token.clone();
+    let session = PvpSession::start(PvpConfig {
+        role,
+        token,
+        seed: seed.to_owned(),
+        broker_url: options.broker_url.trim().to_owned(),
+        turn_url: options.turn_url.trim().to_owned(),
+        turn_username: options.turn_username.clone(),
+        turn_credential: options.turn_credential.clone(),
+    })?;
+    Ok(PvpMatch {
+        session,
+        role,
+        started: false,
+        remote_pose: None,
+        rendered_pose: None,
+        hp_host: 100,
+        hp_guest: 100,
+        winner: None,
+        last_sync: 0.0,
+        last_shot: -1.0,
+        last_remote_shot: -1.0,
+        remote_fire: 0.0,
+        weapon_fire: 0.0,
+    })
+}
+
+fn is_room_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 struct Player {
@@ -1337,11 +1451,24 @@ struct Player {
 
 impl Player {
     fn at_start(maze: &Maze) -> Self {
+        Self::at_role_spawn(maze, PvpRole::Host)
+    }
+
+    fn at_role_spawn(maze: &Maze, role: PvpRole) -> Self {
+        let cell = if role == PvpRole::Host {
+            (0, 0)
+        } else {
+            (MAZE_WIDTH - 1, MAZE_HEIGHT - 1)
+        };
         Self {
-            cell: (0, 0),
-            x: maze.world_x(0),
-            z: maze.world_z(0),
-            yaw: starting_yaw(maze),
+            cell,
+            x: maze.world_x(cell.0),
+            z: maze.world_z(cell.1),
+            yaw: if role == PvpRole::Host {
+                starting_yaw(maze)
+            } else {
+                starting_yaw_at(maze, cell)
+            },
             pitch: 0.0,
             elapsed: 0.0,
         }
@@ -1350,10 +1477,18 @@ impl Player {
     fn reset(&mut self, maze: &Maze) {
         *self = Self::at_start(maze);
     }
+
+    fn reset_for_role(&mut self, maze: &Maze, role: PvpRole) {
+        *self = Self::at_role_spawn(maze, role);
+    }
 }
 
 fn starting_yaw(maze: &Maze) -> f32 {
-    let open = maze.cell(0, 0).open;
+    starting_yaw_at(maze, (0, 0))
+}
+
+fn starting_yaw_at(maze: &Maze, cell: (usize, usize)) -> f32 {
+    let open = maze.cell(cell.0, cell.1).open;
     if open[SOUTH] {
         0.0
     } else if open[EAST] {
@@ -1437,7 +1572,7 @@ fn draw_seed_entry(
     input_focused: &mut bool,
     generate_armed: &mut bool,
     mouse: Vec2,
-) -> bool {
+) -> SeedEntryAction {
     let width = screen_width();
     let height = screen_height();
     draw_rectangle(0.0, 0.0, width, height, Color::from_rgba(0, 0, 0, 205));
@@ -1675,36 +1810,41 @@ fn draw_seed_entry(
     draw_button(button_rect, "GENERATE MAZE", mouse, can_start);
     let clicked_start = button_released_inside(button_rect, mouse, can_start, generate_armed);
 
+    let pvp_button = Rect::new(content_x, panel_y + 356.0, content_width, 44.0);
+    if draw_button(pvp_button, "1V1  /  ONLINE MATCH", mouse, true) {
+        return SeedEntryAction::OpenPvp;
+    }
+
     draw_text(
         "CONTROLS",
         content_x,
-        panel_y + 400.0,
+        panel_y + 425.0,
         12.0,
         Color::from_rgba(174, 174, 169, 255),
     );
-    draw_keycap(Rect::new(content_x, panel_y + 418.0, 84.0, 30.0), "W A S D");
+    draw_keycap(Rect::new(content_x, panel_y + 443.0, 84.0, 30.0), "W A S D");
     draw_text(
         "MOVE",
         content_x + 94.0,
-        panel_y + 438.0,
+        panel_y + 463.0,
         11.0,
         Color::from_rgba(149, 149, 145, 255),
     );
     draw_keycap(
-        Rect::new(content_x + 145.0, panel_y + 418.0, 82.0, 30.0),
+        Rect::new(content_x + 145.0, panel_y + 443.0, 82.0, 30.0),
         "MOUSE",
     );
     draw_text(
         "LOOK",
         content_x + 237.0,
-        panel_y + 438.0,
+        panel_y + 463.0,
         11.0,
         Color::from_rgba(149, 149, 145, 255),
     );
     draw_text(
         "SHIFT SPRINT     ESC PAUSE",
         content_x,
-        panel_y + 478.0,
+        panel_y + 501.0,
         12.0,
         Color::from_rgba(149, 149, 145, 255),
     );
@@ -1716,7 +1856,374 @@ fn draw_seed_entry(
         Color::from_rgba(208, 208, 202, 255),
     );
 
-    clicked_start
+    if clicked_start {
+        SeedEntryAction::Generate
+    } else {
+        SeedEntryAction::None
+    }
+}
+
+fn draw_pvp_field(
+    options: &mut PvpOptions,
+    index: usize,
+    label: &str,
+    value: &mut String,
+    rect: Rect,
+    mouse: Vec2,
+    max_length: usize,
+    secret: bool,
+) {
+    if is_mouse_button_pressed(MouseButton::Left) && rect.contains(mouse) {
+        options.focused_field = Some(index);
+    }
+    let focused = options.focused_field == Some(index);
+    if focused {
+        while let Some(character) = get_char_pressed() {
+            let allowed = !character.is_control()
+                && (index != 4 || character.is_ascii_hexdigit())
+                && value.chars().count() < max_length;
+            if allowed {
+                value.push(character);
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            value.pop();
+        }
+    }
+
+    draw_text(
+        label,
+        rect.x,
+        rect.y - 7.0,
+        11.0,
+        Color::from_rgba(187, 187, 181, 255),
+    );
+    draw_rectangle(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        Color::from_rgba(25, 25, 26, 255),
+    );
+    draw_rectangle_lines(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        if focused { 2.0 } else { 1.0 },
+        if focused {
+            Color::from_rgba(238, 238, 232, 255)
+        } else {
+            Color::from_rgba(105, 105, 102, 255)
+        },
+    );
+    let displayed = if secret {
+        "*".repeat(value.chars().count())
+    } else {
+        value.clone()
+    };
+    let text = if displayed.is_empty() {
+        "Click to enter"
+    } else {
+        displayed.as_str()
+    };
+    draw_text(
+        text,
+        rect.x + 12.0,
+        rect.y + rect.h * 0.66,
+        15.0,
+        if displayed.is_empty() {
+            Color::from_rgba(115, 115, 110, 255)
+        } else {
+            Color::from_rgba(238, 238, 232, 255)
+        },
+    );
+    if focused && (get_time() * 2.0).sin() > 0.0 {
+        let text_width = measure_text(&displayed, None, 15, 1.0).width;
+        draw_line(
+            rect.x + 13.0 + text_width,
+            rect.y + 10.0,
+            rect.x + 13.0 + text_width,
+            rect.y + rect.h - 10.0,
+            1.2,
+            Color::from_rgba(245, 245, 240, 255),
+        );
+    }
+}
+
+fn draw_pvp_setup(options: &mut PvpOptions, mouse: Vec2) -> PvpMenuAction {
+    draw_rectangle(
+        0.0,
+        0.0,
+        screen_width(),
+        screen_height(),
+        Color::from_rgba(0, 0, 0, 205),
+    );
+    let width = screen_width().min(720.0);
+    let height = screen_height().min(700.0);
+    let x = (screen_width() - width) / 2.0;
+    let y = (screen_height() - height) / 2.0;
+    let panel = Rect::new(x, y, width, height);
+    draw_rectangle(x, y, width, height, Color::from_rgba(14, 14, 15, 255));
+    draw_rectangle_lines(
+        x,
+        y,
+        width,
+        height,
+        1.0,
+        Color::from_rgba(141, 141, 136, 255),
+    );
+    if is_mouse_button_pressed(MouseButton::Left) && !panel.contains(mouse) {
+        options.focused_field = None;
+    }
+    draw_text(
+        "BINARY MAZE  /  PEER-TO-PEER",
+        x + 34.0,
+        y + 42.0,
+        12.0,
+        Color::from_rgba(166, 166, 161, 255),
+    );
+    draw_text(
+        "1V1 MATCH",
+        x + 34.0,
+        y + 88.0,
+        32.0,
+        Color::from_rgba(241, 241, 235, 255),
+    );
+    draw_text(
+        "Host shares the seed; both players explore the same maze.",
+        x + 34.0,
+        y + 111.0,
+        13.0,
+        Color::from_rgba(169, 169, 164, 255),
+    );
+
+    let row_x = x + 34.0;
+    let row_width = width - 68.0;
+    let row_y = y + 145.0;
+    let row_step = 64.0;
+    let field_height = 42.0;
+    let mut broker = std::mem::take(&mut options.broker_url);
+    let mut turn_url = std::mem::take(&mut options.turn_url);
+    let mut turn_username = std::mem::take(&mut options.turn_username);
+    let mut turn_credential = std::mem::take(&mut options.turn_credential);
+    let mut token = std::mem::take(&mut options.token);
+    draw_pvp_field(
+        options,
+        0,
+        "MQTT OVER WSS BROKER",
+        &mut broker,
+        Rect::new(row_x, row_y + 18.0, row_width, field_height),
+        mouse,
+        240,
+        false,
+    );
+    draw_pvp_field(
+        options,
+        1,
+        "OPTIONAL TURN SERVER",
+        &mut turn_url,
+        Rect::new(row_x, row_y + row_step + 18.0, row_width, field_height),
+        mouse,
+        200,
+        false,
+    );
+    draw_pvp_field(
+        options,
+        2,
+        "TURN USERNAME",
+        &mut turn_username,
+        Rect::new(
+            row_x,
+            row_y + row_step * 2.0 + 18.0,
+            row_width,
+            field_height,
+        ),
+        mouse,
+        160,
+        false,
+    );
+    draw_pvp_field(
+        options,
+        3,
+        "TURN CREDENTIAL",
+        &mut turn_credential,
+        Rect::new(
+            row_x,
+            row_y + row_step * 3.0 + 18.0,
+            row_width,
+            field_height,
+        ),
+        mouse,
+        160,
+        true,
+    );
+    let token_row = Rect::new(
+        row_x,
+        row_y + row_step * 4.0 + 18.0,
+        row_width - 224.0,
+        field_height,
+    );
+    draw_pvp_field(
+        options,
+        4,
+        "ROOM TOKEN (256 BIT / 64 HEX CHARACTERS)",
+        &mut token,
+        token_row,
+        mouse,
+        64,
+        false,
+    );
+    options.broker_url = broker;
+    options.turn_url = turn_url;
+    options.turn_username = turn_username;
+    options.turn_credential = turn_credential;
+    options.token = token;
+
+    let new_token_rect = Rect::new(row_x + row_width - 218.0, token_row.y, 102.0, field_height);
+    if draw_button(new_token_rect, "NEW TOKEN", mouse, true) {
+        return PvpMenuAction::GenerateToken;
+    }
+    let copy_token_rect = Rect::new(row_x + row_width - 106.0, token_row.y, 102.0, field_height);
+    if draw_button(copy_token_rect, "COPY", mouse, !options.token.is_empty()) {
+        return PvpMenuAction::CopyToken;
+    }
+
+    let button_y = y + 480.0;
+    let button_gap = 12.0;
+    let button_width = (row_width - button_gap) / 2.0;
+    if draw_button(
+        Rect::new(row_x, button_y, button_width, 46.0),
+        "CREATE MATCH",
+        mouse,
+        true,
+    ) {
+        return PvpMenuAction::Host;
+    }
+    if draw_button(
+        Rect::new(
+            row_x + button_width + button_gap,
+            button_y,
+            button_width,
+            46.0,
+        ),
+        "JOIN MATCH",
+        mouse,
+        true,
+    ) {
+        return PvpMenuAction::Join;
+    }
+
+    let status = options.status.chars().take(100).collect::<String>();
+    draw_text(
+        &status,
+        row_x,
+        y + 552.0,
+        12.0,
+        Color::from_rgba(197, 197, 191, 255),
+    );
+    draw_text(
+        "Public brokers can observe room metadata. Use a private broker for privacy.",
+        row_x,
+        y + 576.0,
+        11.0,
+        Color::from_rgba(133, 133, 129, 255),
+    );
+    if draw_button(
+        Rect::new(row_x, y + height - 58.0, row_width, 40.0),
+        "CLOSE",
+        mouse,
+        true,
+    ) {
+        return PvpMenuAction::Close;
+    }
+    PvpMenuAction::None
+}
+
+fn draw_pvp_connecting(options: &mut PvpOptions, mouse: Vec2) -> PvpMenuAction {
+    draw_rectangle(
+        0.0,
+        0.0,
+        screen_width(),
+        screen_height(),
+        Color::from_rgba(0, 0, 0, 205),
+    );
+    let width = 560.0;
+    let height = 330.0;
+    let x = (screen_width() - width) / 2.0;
+    let y = (screen_height() - height) / 2.0;
+    draw_rectangle(x, y, width, height, Color::from_rgba(14, 14, 15, 255));
+    draw_rectangle_lines(
+        x,
+        y,
+        width,
+        height,
+        1.0,
+        Color::from_rgba(141, 141, 136, 255),
+    );
+    draw_text(
+        "BINARY MAZE  /  ONLINE MATCH",
+        x + 34.0,
+        y + 44.0,
+        12.0,
+        Color::from_rgba(166, 166, 161, 255),
+    );
+    draw_text(
+        "CONNECTING",
+        x + 34.0,
+        y + 100.0,
+        30.0,
+        Color::from_rgba(241, 241, 235, 255),
+    );
+    draw_text(
+        "ROOM TOKEN  /  SHARE PRIVATELY",
+        x + 34.0,
+        y + 142.0,
+        11.0,
+        Color::from_rgba(196, 196, 190, 255),
+    );
+    let token = options.token.chars().collect::<Vec<_>>();
+    let token_first = token.iter().take(32).copied().collect::<String>();
+    let token_second = token.iter().skip(32).take(32).copied().collect::<String>();
+    draw_text(
+        &token_first,
+        x + 34.0,
+        y + 165.0,
+        12.0,
+        Color::from_rgba(238, 238, 232, 255),
+    );
+    draw_text(
+        &token_second,
+        x + 34.0,
+        y + 184.0,
+        12.0,
+        Color::from_rgba(238, 238, 232, 255),
+    );
+    draw_text(
+        &options.status.chars().take(72).collect::<String>(),
+        x + 34.0,
+        y + 218.0,
+        13.0,
+        Color::from_rgba(169, 169, 164, 255),
+    );
+    let button_width = (width - 80.0) / 2.0;
+    if draw_button(
+        Rect::new(x + 34.0, y + 240.0, button_width, 48.0),
+        "COPY TOKEN",
+        mouse,
+        true,
+    ) {
+        return PvpMenuAction::CopyToken;
+    }
+    if draw_button(
+        Rect::new(x + 46.0 + button_width, y + 240.0, button_width, 48.0),
+        "CANCEL MATCH",
+        mouse,
+        true,
+    ) {
+        return PvpMenuAction::Cancel;
+    }
+    PvpMenuAction::None
 }
 
 fn draw_minimap(maze: &Maze, player_cell: (usize, usize)) {
@@ -1779,7 +2286,246 @@ fn draw_minimap(maze: &Maze, player_cell: (usize, usize)) {
     );
 }
 
-fn draw_hud(seed: &str, player: &Player, maze: &Maze) {
+fn player_pose(player: &Player) -> PlayerPose {
+    PlayerPose {
+        x: player.x,
+        z: player.z,
+        yaw: player.yaw,
+        pitch: player.pitch,
+    }
+}
+
+fn decode_pose(value: &Value) -> Option<PlayerPose> {
+    let pose = PlayerPose {
+        x: value.get("x")?.as_f64()? as f32,
+        z: value.get("z")?.as_f64()? as f32,
+        yaw: value.get("yaw")?.as_f64()? as f32,
+        pitch: value.get("pitch")?.as_f64()? as f32,
+    };
+    (pose.x.is_finite()
+        && pose.z.is_finite()
+        && pose.yaw.is_finite()
+        && pose.pitch.is_finite()
+        && pose.x.abs() < MAZE_WIDTH as f32
+        && pose.z.abs() < MAZE_HEIGHT as f32
+        && pose.pitch.abs() <= 0.9)
+        .then_some(pose)
+}
+
+fn pose_value(pose: PlayerPose) -> Value {
+    json!({
+        "x": pose.x,
+        "z": pose.z,
+        "yaw": pose.yaw,
+        "pitch": pose.pitch,
+    })
+}
+
+fn shot_hits_target(maze: &Maze, shooter: PlayerPose, target: PlayerPose) -> bool {
+    let origin_y = 1.45_f32;
+    let target_y = 1.0_f32;
+    let direction = vec3(
+        shooter.yaw.sin() * shooter.pitch.cos(),
+        shooter.pitch.sin(),
+        shooter.yaw.cos() * shooter.pitch.cos(),
+    );
+    let to_target = vec3(
+        target.x - shooter.x,
+        target_y - origin_y,
+        target.z - shooter.z,
+    );
+    let distance = to_target.length();
+    if distance > 30.0 {
+        return false;
+    }
+    let projection = to_target.dot(direction);
+    if projection <= 0.0 || projection > distance + 0.1 {
+        return false;
+    }
+    let miss = to_target - direction * projection;
+    if miss.length_squared() > 0.55 * 0.55 {
+        return false;
+    }
+
+    let steps = (projection / 0.12).ceil() as usize;
+    for step in 1..steps {
+        let point = vec3(shooter.x, origin_y, shooter.z)
+            + direction * (projection * step as f32 / steps as f32);
+        let grid_x = (point.x + MAZE_WIDTH as f32).floor() as isize;
+        let grid_y = (point.z + MAZE_HEIGHT as f32).floor() as isize;
+        if grid_x < 0
+            || grid_y < 0
+            || grid_x >= (MAZE_WIDTH * 2 + 1) as isize
+            || grid_y >= (MAZE_HEIGHT * 2 + 1) as isize
+            || maze.layout_at(grid_x as usize, grid_y as usize) == 1
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn draw_remote_player(pose: PlayerPose, role: PvpRole, fired: bool) {
+    let position = vec3(pose.x, 0.0, pose.z);
+    let accent = if role == PvpRole::Host {
+        Color::from_rgba(218, 218, 212, 255)
+    } else {
+        Color::from_rgba(146, 146, 141, 255)
+    };
+    draw_cube(
+        position + vec3(0.0, 0.83, 0.0),
+        vec3(0.62, 1.08, 0.42),
+        None,
+        Color::from_rgba(32, 32, 34, 255),
+    );
+    draw_cube(
+        position + vec3(0.0, 1.57, 0.0),
+        vec3(0.42, 0.42, 0.42),
+        None,
+        accent,
+    );
+    let direction = vec3(pose.yaw.sin(), 0.0, pose.yaw.cos());
+    draw_cube(
+        position + vec3(0.0, 1.38, 0.0) + direction * 0.27,
+        vec3(0.18, 0.13, 0.12),
+        None,
+        Color::from_rgba(238, 238, 232, 255),
+    );
+    draw_cube(
+        position + vec3(0.0, 1.18, 0.0) + direction * 0.54,
+        vec3(0.12, 0.11, 0.44),
+        None,
+        if fired {
+            Color::from_rgba(250, 250, 245, 255)
+        } else {
+            Color::from_rgba(85, 85, 82, 255)
+        },
+    );
+}
+
+fn send_match_message(pvp_match: &PvpMatch, message: Value, options: &mut PvpOptions) {
+    if let Err(error) = pvp_match.session.send(&message) {
+        options.status = error;
+    }
+}
+
+fn receive_match_message(pvp_match: &mut PvpMatch, message: Value, maze: &Maze, player: &Player) {
+    let Some(kind) = message.get("type").and_then(Value::as_str) else {
+        return;
+    };
+    match kind {
+        "pose" if pvp_match.role == PvpRole::Host => {
+            if let Some(pose) = message.get("pose").and_then(decode_pose) {
+                pvp_match.remote_pose = Some(pose);
+            }
+        }
+        "shoot" if pvp_match.role == PvpRole::Host => {
+            let Some(shooter) = message.get("pose").and_then(decode_pose) else {
+                return;
+            };
+            pvp_match.remote_pose = Some(shooter);
+            if pvp_match.winner.is_none() && player.elapsed - pvp_match.last_remote_shot >= 0.22 {
+                pvp_match.last_remote_shot = player.elapsed;
+                if shot_hits_target(maze, shooter, player_pose(player)) {
+                    pvp_match.hp_host = pvp_match.hp_host.saturating_sub(25);
+                    if pvp_match.hp_host == 0 {
+                        pvp_match.winner = Some(PvpRole::Guest);
+                    }
+                }
+            }
+        }
+        "fire" => {
+            pvp_match.remote_fire = 0.16;
+        }
+        "state" if pvp_match.role == PvpRole::Guest => {
+            if let Some(pose) = message.get("pose").and_then(decode_pose) {
+                pvp_match.remote_pose = Some(pose);
+            }
+            if let Some(health) = message.get("hpHost").and_then(Value::as_u64) {
+                pvp_match.hp_host = health.min(100) as u8;
+            }
+            if let Some(health) = message.get("hpGuest").and_then(Value::as_u64) {
+                pvp_match.hp_guest = health.min(100) as u8;
+            }
+            pvp_match.winner = match message.get("winner").and_then(Value::as_str) {
+                Some("host") => Some(PvpRole::Host),
+                Some("guest") => Some(PvpRole::Guest),
+                _ => None,
+            };
+        }
+        _ => {}
+    }
+}
+
+fn draw_combat_hud(pvp_match: &PvpMatch) {
+    let width = 300.0;
+    let x = (screen_width() - width) / 2.0;
+    let y = 20.0;
+    draw_rectangle(x, y, width, 64.0, Color::from_rgba(8, 8, 9, 215));
+    draw_rectangle_lines(x, y, width, 64.0, 1.0, Color::from_rgba(112, 112, 107, 255));
+    let (own, rival) = if pvp_match.role == PvpRole::Host {
+        (pvp_match.hp_host, pvp_match.hp_guest)
+    } else {
+        (pvp_match.hp_guest, pvp_match.hp_host)
+    };
+    draw_text(
+        &format!("YOU  {:03}     /     RIVAL  {:03}", own, rival),
+        x + 24.0,
+        y + 26.0,
+        15.0,
+        Color::from_rgba(241, 241, 235, 255),
+    );
+    draw_rectangle(
+        x + 24.0,
+        y + 39.0,
+        252.0 * own as f32 / 100.0,
+        8.0,
+        Color::from_rgba(225, 225, 218, 255),
+    );
+    draw_rectangle_lines(
+        x + 24.0,
+        y + 39.0,
+        252.0,
+        8.0,
+        1.0,
+        Color::from_rgba(108, 108, 103, 255),
+    );
+    draw_weapon_view(pvp_match.weapon_fire > 0.0);
+}
+
+fn draw_weapon_view(firing: bool) {
+    let x = screen_width() - 382.0;
+    let y = screen_height() - 205.0;
+    let dark = Color::from_rgba(26, 26, 28, 255);
+    let steel = Color::from_rgba(106, 106, 102, 255);
+    let light = Color::from_rgba(226, 226, 219, 255);
+    draw_rectangle(x + 70.0, y + 64.0, 186.0, 48.0, dark);
+    draw_rectangle_lines(x + 70.0, y + 64.0, 186.0, 48.0, 2.0, light);
+    draw_rectangle(x + 147.0, y + 50.0, 84.0, 18.0, steel);
+    draw_rectangle_lines(x + 147.0, y + 50.0, 84.0, 18.0, 1.5, light);
+    draw_rectangle(x + 245.0, y + 78.0, 85.0, 17.0, steel);
+    draw_rectangle_lines(x + 245.0, y + 78.0, 85.0, 17.0, 1.5, light);
+    draw_rectangle(x + 111.0, y + 106.0, 45.0, 70.0, dark);
+    draw_rectangle_lines(x + 111.0, y + 106.0, 45.0, 70.0, 1.5, light);
+    draw_line(x + 92.0, y + 78.0, x + 135.0, y + 78.0, 2.0, light);
+    draw_line(x + 92.0, y + 91.0, x + 135.0, y + 91.0, 2.0, steel);
+    draw_circle(
+        x + 199.0,
+        y + 87.0,
+        if firing { 7.0 } else { 4.0 },
+        if firing { light } else { steel },
+    );
+    if firing {
+        draw_triangle(
+            vec2(x + 326.0, y + 74.0),
+            vec2(x + 366.0, y + 86.0),
+            vec2(x + 326.0, y + 99.0),
+            light,
+        );
+    }
+}
+
+fn draw_hud(seed: &str, player: &Player, maze: &Maze, pvp_match: Option<&PvpMatch>) {
     draw_rectangle(20.0, 20.0, 300.0, 98.0, Color::from_rgba(8, 8, 9, 205));
     draw_rectangle_lines(
         20.0,
@@ -1820,6 +2566,9 @@ fn draw_hud(seed: &str, player: &Player, maze: &Maze) {
     );
 
     draw_minimap(maze, player.cell);
+    if let Some(pvp_match) = pvp_match {
+        draw_combat_hud(pvp_match);
+    }
     let center_x = screen_width() / 2.0;
     let center_y = screen_height() / 2.0;
     let crosshair = Color::from_rgba(242, 242, 235, 225);
@@ -2077,6 +2826,8 @@ async fn main() {
     let mut maze = generate_maze(&seed);
     let mut player = Player::at_start(&maze);
     let mut state = GameState::SeedEntry;
+    let mut pvp_options = PvpOptions::default();
+    let mut pvp_match: Option<PvpMatch> = None;
     let mut input_focused = true;
     let mut generate_armed = false;
     let mut stage_elapsed = 0.0;
@@ -2084,8 +2835,70 @@ async fn main() {
 
     loop {
         let frame_time = get_frame_time().min(0.05);
+        let network_events = pvp_match
+            .as_ref()
+            .map(|session| session.session.poll())
+            .unwrap_or_default();
+        for event in network_events {
+            match event {
+                NetEvent::Status(status) => pvp_options.status = status,
+                NetEvent::Started(shared_seed) => {
+                    if let Some(pvp_match) = pvp_match.as_mut() {
+                        pvp_match.started = true;
+                        seed = shared_seed;
+                        maze = generate_maze(&seed);
+                        player.reset_for_role(&maze, pvp_match.role);
+                    } else {
+                        seed = shared_seed;
+                        maze = generate_maze(&seed);
+                        player.reset(&maze);
+                    }
+                    stage_elapsed = 0.0;
+                    build_elapsed = 0.0;
+                    pvp_options.status = "Peer connected. Building the shared maze…".to_owned();
+                    state = GameState::Encoding;
+                    set_cursor_grab(false);
+                    show_mouse(true);
+                }
+                NetEvent::PeerMessage(message) => {
+                    if let Some(pvp_match) = pvp_match.as_mut() {
+                        receive_match_message(pvp_match, message, &maze, &player);
+                    }
+                }
+                NetEvent::Disconnected => {
+                    pvp_options.status =
+                        "Connection closed. You can return to the title.".to_owned();
+                    if pvp_match.as_ref().map_or(false, |session| session.started) {
+                        state = GameState::PvpConnecting;
+                        set_cursor_grab(false);
+                        show_mouse(true);
+                    }
+                    pvp_match = None;
+                }
+            }
+        }
+
+        if let Some(pvp_match) = pvp_match.as_mut() {
+            pvp_match.remote_fire = (pvp_match.remote_fire - frame_time).max(0.0);
+            pvp_match.weapon_fire = (pvp_match.weapon_fire - frame_time).max(0.0);
+            if let Some(target) = pvp_match.remote_pose {
+                if let Some(rendered) = pvp_match.rendered_pose.as_mut() {
+                    rendered.x += (target.x - rendered.x) * 0.28;
+                    rendered.z += (target.z - rendered.z) * 0.28;
+                    rendered.yaw += (target.yaw - rendered.yaw) * 0.28;
+                    rendered.pitch += (target.pitch - rendered.pitch) * 0.28;
+                } else {
+                    pvp_match.rendered_pose = Some(target);
+                }
+            }
+        }
+
         match state {
             GameState::SeedEntry => {
+                set_cursor_grab(false);
+                show_mouse(true);
+            }
+            GameState::PvpSetup | GameState::PvpConnecting => {
                 set_cursor_grab(false);
                 show_mouse(true);
             }
@@ -2114,7 +2927,11 @@ async fn main() {
             GameState::Generating => {
                 build_elapsed += frame_time;
                 if build_elapsed >= maze.build_duration() {
-                    player.reset(&maze);
+                    if let Some(pvp_match) = pvp_match.as_ref().filter(|session| session.started) {
+                        player.reset_for_role(&maze, pvp_match.role);
+                    } else {
+                        player.reset(&maze);
+                    }
                     state = GameState::Playing;
                     set_cursor_grab(true);
                     show_mouse(false);
@@ -2125,7 +2942,7 @@ async fn main() {
                     state = GameState::Paused;
                     set_cursor_grab(false);
                     show_mouse(true);
-                } else if is_key_pressed(KeyCode::I) {
+                } else if is_key_pressed(KeyCode::I) && pvp_match.is_none() {
                     state = GameState::SeedEntry;
                     input_focused = true;
                     generate_armed = false;
@@ -2167,7 +2984,70 @@ async fn main() {
                     move_player(&maze, &mut player.cell, &mut player.x, &mut player.z);
                     player.elapsed += frame_time;
 
-                    if player.cell == (MAZE_WIDTH - 1, MAZE_HEIGHT - 1) {
+                    if let Some(pvp_match) = pvp_match.as_mut() {
+                        if pvp_match.started {
+                            if is_mouse_button_down(MouseButton::Left)
+                                && player.elapsed - pvp_match.last_shot >= 0.24
+                            {
+                                pvp_match.last_shot = player.elapsed;
+                                pvp_match.weapon_fire = 0.16;
+                                let shooter = player_pose(&player);
+                                send_match_message(
+                                    pvp_match,
+                                    json!({ "type": "fire" }),
+                                    &mut pvp_options,
+                                );
+                                if pvp_match.role == PvpRole::Host {
+                                    if let Some(target) = pvp_match.remote_pose {
+                                        if shot_hits_target(&maze, shooter, target)
+                                            && pvp_match.winner.is_none()
+                                        {
+                                            pvp_match.hp_guest =
+                                                pvp_match.hp_guest.saturating_sub(25);
+                                            if pvp_match.hp_guest == 0 {
+                                                pvp_match.winner = Some(PvpRole::Host);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    send_match_message(
+                                        pvp_match,
+                                        json!({
+                                            "type": "shoot",
+                                            "pose": pose_value(shooter),
+                                        }),
+                                        &mut pvp_options,
+                                    );
+                                }
+                            }
+
+                            if player.elapsed - pvp_match.last_sync >= 0.05 {
+                                pvp_match.last_sync = player.elapsed;
+                                let pose = pose_value(player_pose(&player));
+                                let message = if pvp_match.role == PvpRole::Host {
+                                    json!({
+                                        "type": "state",
+                                        "pose": pose,
+                                        "hpHost": pvp_match.hp_host,
+                                        "hpGuest": pvp_match.hp_guest,
+                                        "winner": match pvp_match.winner {
+                                            Some(PvpRole::Host) => "host",
+                                            Some(PvpRole::Guest) => "guest",
+                                            None => "",
+                                        },
+                                    })
+                                } else {
+                                    json!({ "type": "pose", "pose": pose })
+                                };
+                                send_match_message(pvp_match, message, &mut pvp_options);
+                            }
+                            if pvp_match.winner.is_some() {
+                                state = GameState::Won;
+                                set_cursor_grab(false);
+                                show_mouse(true);
+                            }
+                        }
+                    } else if player.cell == (MAZE_WIDTH - 1, MAZE_HEIGHT - 1) {
                         state = GameState::Won;
                         set_cursor_grab(false);
                         show_mouse(true);
@@ -2221,11 +3101,33 @@ async fn main() {
             } else {
                 draw_maze(&maze);
             }
+            if matches!(
+                state,
+                GameState::Playing | GameState::Paused | GameState::Won
+            ) {
+                if let Some(pvp_match) = pvp_match.as_ref() {
+                    if pvp_match.started {
+                        if let Some(pose) = pvp_match.rendered_pose {
+                            let remote_role = if pvp_match.role == PvpRole::Host {
+                                PvpRole::Guest
+                            } else {
+                                PvpRole::Host
+                            };
+                            draw_remote_player(pose, remote_role, pvp_match.remote_fire > 0.0);
+                        }
+                    }
+                }
+            }
             set_default_camera();
         }
 
         if state == GameState::Playing {
-            draw_hud(&seed, &player, &maze);
+            draw_hud(
+                &seed,
+                &player,
+                &maze,
+                pvp_match.as_ref().filter(|m| m.started),
+            );
         } else if state == GameState::Generating {
             let completed_blocks = maze
                 .pieces
@@ -2244,16 +3146,90 @@ async fn main() {
         let mouse = vec2(mouse_position.0, mouse_position.1);
         match state {
             GameState::SeedEntry => {
-                if draw_seed_entry(&mut seed, &mut input_focused, &mut generate_armed, mouse) {
-                    maze = generate_maze(&seed);
-                    player.reset(&maze);
-                    stage_elapsed = 0.0;
-                    build_elapsed = 0.0;
-                    state = GameState::Encoding;
+                match draw_seed_entry(&mut seed, &mut input_focused, &mut generate_armed, mouse) {
+                    SeedEntryAction::Generate => {
+                        pvp_match = None;
+                        maze = generate_maze(&seed);
+                        player.reset(&maze);
+                        stage_elapsed = 0.0;
+                        build_elapsed = 0.0;
+                        state = GameState::Encoding;
+                        set_cursor_grab(false);
+                        show_mouse(true);
+                    }
+                    SeedEntryAction::OpenPvp => {
+                        pvp_options.focused_field = None;
+                        pvp_options.status =
+                            "Host shares the seed; both players use the same maze.".to_owned();
+                        state = GameState::PvpSetup;
+                        set_cursor_grab(false);
+                        show_mouse(true);
+                    }
+                    SeedEntryAction::None => {}
+                }
+            }
+            GameState::PvpSetup => {
+                if is_key_pressed(KeyCode::Escape) {
+                    state = GameState::SeedEntry;
+                } else {
+                    match draw_pvp_setup(&mut pvp_options, mouse) {
+                        PvpMenuAction::Close => state = GameState::SeedEntry,
+                        PvpMenuAction::GenerateToken => match generate_room_token() {
+                            Ok(token) => {
+                                pvp_options.token = token;
+                                pvp_options.status =
+                                    "New room token generated. Share it privately.".to_owned();
+                            }
+                            Err(error) => pvp_options.status = error,
+                        },
+                        PvpMenuAction::CopyToken => {
+                            macroquad::miniquad::window::clipboard_set(&pvp_options.token);
+                            pvp_options.status = "Room token copied to the clipboard.".to_owned();
+                        }
+                        PvpMenuAction::Host => {
+                            match create_pvp_match(PvpRole::Host, &mut pvp_options, &seed) {
+                                Ok(session) => {
+                                    pvp_match = Some(session);
+                                    pvp_options.status = "Starting secure signaling…".to_owned();
+                                    state = GameState::PvpConnecting;
+                                }
+                                Err(error) => pvp_options.status = error,
+                            }
+                        }
+                        PvpMenuAction::Join => {
+                            match create_pvp_match(PvpRole::Guest, &mut pvp_options, &seed) {
+                                Ok(session) => {
+                                    pvp_match = Some(session);
+                                    pvp_options.status = "Starting secure signaling…".to_owned();
+                                    state = GameState::PvpConnecting;
+                                }
+                                Err(error) => pvp_options.status = error,
+                            }
+                        }
+                        PvpMenuAction::Cancel => {}
+                        PvpMenuAction::None => {}
+                    }
+                }
+            }
+            GameState::PvpConnecting => match draw_pvp_connecting(&mut pvp_options, mouse) {
+                PvpMenuAction::CopyToken => {
+                    macroquad::miniquad::window::clipboard_set(&pvp_options.token);
+                    pvp_options.status = "Room token copied to the clipboard.".to_owned();
+                }
+                PvpMenuAction::Cancel => {
+                    pvp_match = None;
+                    state = GameState::SeedEntry;
                     set_cursor_grab(false);
                     show_mouse(true);
                 }
-            }
+                _ if is_key_pressed(KeyCode::Escape) => {
+                    pvp_match = None;
+                    state = GameState::SeedEntry;
+                    set_cursor_grab(false);
+                    show_mouse(true);
+                }
+                _ => {}
+            },
             GameState::Encoding => {
                 if draw_encoding_stage(&seed, stage_elapsed) {
                     stage_elapsed = 0.0;
@@ -2281,6 +3257,7 @@ async fn main() {
                     set_cursor_grab(true);
                     show_mouse(false);
                 } else if action == 2 {
+                    pvp_match = None;
                     state = GameState::SeedEntry;
                     input_focused = true;
                     generate_armed = false;
@@ -2291,33 +3268,51 @@ async fn main() {
                 }
             }
             GameState::Won => {
-                let creator_secret = is_creator_seed(&seed);
-                let action = draw_modal(
-                    if creator_secret {
-                        "MAKER'S SEAL"
-                    } else {
-                        "MAZE CLEARED"
-                    },
-                    if creator_secret {
-                        "You discovered the developer's hidden route."
-                    } else {
-                        "You found your way through the binary maze."
-                    },
-                    "EXPLORE AGAIN",
-                    "CREATE A NEW MAZE",
-                    creator_secret,
-                    mouse,
-                );
-                if action == 1 {
-                    maze = generate_maze(&seed);
-                    player.reset(&maze);
-                    state = GameState::Playing;
-                    set_cursor_grab(true);
-                    show_mouse(false);
-                } else if action == 2 {
-                    state = GameState::SeedEntry;
-                    input_focused = true;
-                    generate_armed = false;
+                if let Some(match_state) = pvp_match.as_ref() {
+                    let won = match_state.winner == Some(match_state.role);
+                    let action = draw_modal(
+                        if won { "VICTORY" } else { "DEFEAT" },
+                        "The 1v1 match is over.",
+                        "RETURN TO TITLE",
+                        "LEAVE MATCH",
+                        false,
+                        mouse,
+                    );
+                    if action != 0 {
+                        pvp_match = None;
+                        state = GameState::SeedEntry;
+                        input_focused = true;
+                        generate_armed = false;
+                    }
+                } else {
+                    let creator_secret = is_creator_seed(&seed);
+                    let action = draw_modal(
+                        if creator_secret {
+                            "MAKER'S SEAL"
+                        } else {
+                            "MAZE CLEARED"
+                        },
+                        if creator_secret {
+                            "You discovered the developer's hidden route."
+                        } else {
+                            "You found your way through the binary maze."
+                        },
+                        "EXPLORE AGAIN",
+                        "CREATE A NEW MAZE",
+                        creator_secret,
+                        mouse,
+                    );
+                    if action == 1 {
+                        maze = generate_maze(&seed);
+                        player.reset(&maze);
+                        state = GameState::Playing;
+                        set_cursor_grab(true);
+                        show_mouse(false);
+                    } else if action == 2 {
+                        state = GameState::SeedEntry;
+                        input_focused = true;
+                        generate_armed = false;
+                    }
                 }
             }
             GameState::Playing => {}
@@ -2337,6 +3332,37 @@ mod tests {
         assert!(is_creator_seed("Xu Ruichen"));
         assert!(!is_creator_seed("xu ruichen"));
         assert!(!is_creator_seed("Xu Ruichen "));
+    }
+
+    #[test]
+    fn remote_poses_reject_non_finite_and_out_of_bounds_values() {
+        assert!(decode_pose(&json!({"x": 1.0, "z": 2.0, "yaw": 0.5, "pitch": 0.2})).is_some());
+        assert!(decode_pose(&json!({"x": 13.0, "z": 0.0, "yaw": 0.0, "pitch": 0.0})).is_none());
+        assert!(decode_pose(&json!({"x": 0.0, "z": 0.0, "yaw": 0.0, "pitch": 1.0})).is_none());
+    }
+
+    #[test]
+    fn hitscan_stops_at_closed_maze_walls() {
+        let mut maze = generate_maze("hitscan");
+        let grid_width = MAZE_WIDTH * 2 + 1;
+        for row in 13..18 {
+            maze.layout[row * grid_width + 13] = 0;
+        }
+        let shooter = PlayerPose {
+            x: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let target = PlayerPose {
+            x: 0.0,
+            z: 5.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        assert!(shot_hits_target(&maze, shooter, target));
+        maze.layout[15 * grid_width + 13] = 1;
+        assert!(!shot_hits_target(&maze, shooter, target));
     }
 
     #[test]
@@ -2538,6 +3564,24 @@ mod tests {
             };
             assert_eq!(player.yaw, expected_yaw);
         }
+    }
+
+    #[test]
+    fn pvp_roles_spawn_at_opposite_maze_corners() {
+        let maze = generate_maze("spawns");
+        let host = Player::at_role_spawn(&maze, PvpRole::Host);
+        let guest = Player::at_role_spawn(&maze, PvpRole::Guest);
+        let guest_cell = (MAZE_WIDTH - 1, MAZE_HEIGHT - 1);
+        assert_eq!(host.cell, (0, 0));
+        assert_eq!(guest.cell, guest_cell);
+        let last = maze.cell(guest_cell.0, guest_cell.1);
+        let expected_yaw = if last.open[NORTH] {
+            std::f32::consts::PI
+        } else {
+            assert!(last.open[WEST]);
+            -std::f32::consts::FRAC_PI_2
+        };
+        assert_eq!(guest.yaw, expected_yaw);
     }
 
     #[test]

@@ -2,3 +2,5 @@
 /context.md
 *.tmp
 *.temp
+/abi_direct.lib
+/TACZ-1.20.1/
